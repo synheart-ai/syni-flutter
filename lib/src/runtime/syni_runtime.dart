@@ -123,6 +123,7 @@ class SyniRuntimeRequest {
     this.system,
     this.messages = const [],
     this.generation,
+    this.state,
   });
 
   final String instruction;
@@ -134,6 +135,14 @@ class SyniRuntimeRequest {
   final List<SyniRuntimeMessage> messages;
   final SyniRuntimeGenerationConfig? generation;
 
+  /// The person's state for a chat turn (runtime 0.8.0+, C ABI 2.0): their
+  /// readings, the core-runtime facts [SyniRuntime.answersPlan] asked for,
+  /// device names, today's date, tone and name. With it the runtime builds
+  /// the persona and conditioning, checks the reply against the facts and
+  /// replaces one that strays (see [SyniRuntimeResponse.answer]). Passed to
+  /// the runtime as given; see the runtime's `answers::StateInput`.
+  final Map<String, dynamic>? state;
+
   Map<String, dynamic> toJson() => {
         if (apiVersion != null) 'api_version': apiVersion,
         if (requestId != null) 'request_id': requestId,
@@ -144,7 +153,53 @@ class SyniRuntimeRequest {
         if (messages.isNotEmpty)
           'messages': messages.map((message) => message.toJson()).toList(),
         if (generation != null) 'generation': generation!.toJson(),
+        if (state != null) 'state': state,
       };
+}
+
+/// What a chat turn needs fetched from core-runtime before it runs, from
+/// `syni_answers_plan_json` (runtime 0.8.0+). Fetch only what is asked: a
+/// period read decrypts the whole timeline.
+class SyniAnswersPlan {
+  const SyniAnswersPlan({this.period, this.now = false});
+
+  /// `day`, `week` or `month`: fetch core-runtime's space insights for it and
+  /// pass the answer as `state.period`. Null when no period is needed.
+  final String? period;
+
+  /// Fetch space insights for `now` and pass the answer as `state.now`.
+  final bool now;
+
+  /// Neither a period nor "now" is needed.
+  bool get isEmpty => period == null && !now;
+
+  factory SyniAnswersPlan.fromMap(Map<dynamic, dynamic> map) => SyniAnswersPlan(
+      period: _asString(map['period']), now: map['now'] == true);
+}
+
+/// How the runtime handled a state turn (the response's `answer` object,
+/// runtime 0.8.0+). Null on a turn without `state`.
+class SyniRuntimeAnswer {
+  const SyniRuntimeAnswer(
+      {required this.checked, this.replaced, this.mentioned});
+
+  /// The reply was checked against the facts the turn was given. False for a
+  /// turn the host stopped.
+  final bool checked;
+
+  /// Why the model's reply was replaced with Syni's own answer, when it was.
+  final String? replaced;
+
+  /// The id of the fact Syni brought up unprompted. Keep it with the time and
+  /// send it back in `state.mentioned`, so it stays quiet for a week.
+  final String? mentioned;
+
+  factory SyniRuntimeAnswer.fromMap(Map<dynamic, dynamic> map) =>
+      SyniRuntimeAnswer(
+        checked: map['checked'] == true,
+        replaced: _asString(map['replaced']),
+        mentioned: _asString(map['mentioned']),
+      );
 }
 
 class SyniRuntimeProvenance {
@@ -181,6 +236,7 @@ class SyniRuntimeCapabilities {
     required this.streamsDisplayText,
     required this.supportsProvenance,
     required this.isLegacy,
+    this.supportsAnswers = false,
   });
 
   final List<String> apiVersions;
@@ -194,6 +250,10 @@ class SyniRuntimeCapabilities {
   final bool supportsProvenance;
   final bool isLegacy;
 
+  /// The runtime answers about the person's state: it has
+  /// `syni_answers_plan_json` and reads `state` on a chat request (0.8.0+).
+  final bool supportsAnswers;
+
   factory SyniRuntimeCapabilities.fromJson(String json) {
     final decoded = jsonDecode(json);
     if (decoded is! Map) {
@@ -204,6 +264,7 @@ class SyniRuntimeCapabilities {
     final roles = decoded['roles'];
     final generation = decoded['generation'];
     final streaming = decoded['streaming'];
+    final answers = decoded['answers'];
     return SyniRuntimeCapabilities(
       apiVersions: versions is List
           ? versions.whereType<String>().toList(growable: false)
@@ -223,6 +284,8 @@ class SyniRuntimeCapabilities {
           streaming is Map && streaming['display_text_deltas'] == true,
       supportsProvenance: decoded['provenance'] == true,
       isLegacy: false,
+      supportsAnswers:
+          answers is Map && answers['plan'] == true && answers['state'] == true,
     );
   }
 
@@ -253,6 +316,7 @@ class SyniRuntimeResponse {
     this.requestId,
     this.finishReason,
     this.provenance,
+    this.answer,
     this.isFallback = false,
     this.fallbackReason,
     this.underlyingErrorCode,
@@ -271,6 +335,9 @@ class SyniRuntimeResponse {
   final String? requestId;
   final String? finishReason;
   final SyniRuntimeProvenance? provenance;
+
+  /// How the runtime handled a state turn (runtime 0.8.0+); null otherwise.
+  final SyniRuntimeAnswer? answer;
 
   /// True when the runtime substituted a deterministic fallback for unusable
   /// model output. Defaults to false — including for an older runtime that
@@ -346,6 +413,8 @@ class SyniRuntimeResponse {
       provenance = SyniRuntimeProvenance.fromMap(provenanceMap);
     }
 
+    final answerMap = decoded['answer'];
+
     return SyniRuntimeResponse._(
       json,
       decoded,
@@ -353,6 +422,7 @@ class SyniRuntimeResponse {
       requestId: _asString(decoded['request_id']),
       finishReason: _asString(decoded['finish_reason']),
       provenance: provenance,
+      answer: answerMap is Map ? SyniRuntimeAnswer.fromMap(answerMap) : null,
       isFallback: isFallback,
       fallbackReason: fallbackReason,
       underlyingErrorCode: underlyingErrorCode,
@@ -420,6 +490,48 @@ class SyniRuntime {
     final raw = await _worker!.capabilitiesJson();
     if (raw == null || raw.isEmpty) return SyniRuntimeCapabilities.legacy;
     return SyniRuntimeCapabilities.fromJson(raw);
+  }
+
+  /// What a chat turn needs fetched before it runs (runtime 0.8.0+). Pass the
+  /// person's [message], the earlier [messages] of the conversation, and
+  /// whether this is the [firstTurn]. Needs no model. Returns null when the
+  /// runtime predates state answers; throws [SyniRuntimeError] for a request
+  /// the runtime refuses.
+  static SyniAnswersPlan? answersPlan({
+    required String message,
+    List<SyniRuntimeMessage> messages = const [],
+    bool firstTurn = false,
+  }) {
+    final raw = SyniRuntimeFFI.answersPlanJson(jsonEncode({
+      'message': message,
+      if (messages.isNotEmpty)
+        'messages': messages.map((m) => m.toJson()).toList(),
+      'first_turn': firstTurn,
+    }));
+    return raw == null ? null : parseAnswersPlan(raw);
+  }
+
+  /// Parses `syni_answers_plan_json`'s output. Public for tests.
+  static SyniAnswersPlan parseAnswersPlan(String raw) {
+    final dynamic decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException catch (e) {
+      throw SyniRuntimeError.protocol(
+          'answers plan was not JSON: ${e.message}');
+    }
+    if (decoded is! Map) {
+      throw SyniRuntimeError.protocol('answers plan was not an object');
+    }
+    if (decoded['ok'] == false) {
+      final error = decoded['error'];
+      throw SyniRuntimeError.fromEnvelope(
+        error is Map
+            ? error.cast<String, dynamic>()
+            : const <String, dynamic>{},
+      );
+    }
+    return SyniAnswersPlan.fromMap(decoded);
   }
 
   /// Snapshot the runtime's telemetry ring buffer: recent on-device inference

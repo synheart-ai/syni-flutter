@@ -42,6 +42,7 @@ typedef _SyniVersionC = Pointer<Utf8> Function();
 typedef _SyniCapabilitiesJsonC = Pointer<Utf8> Function();
 typedef _SyniTelemetryJsonC = Pointer<Utf8> Function(Pointer<Void>);
 typedef _SyniSetSessionCacheDirC = Void Function(Pointer<Utf8>);
+typedef _SyniAnswersPlanJsonC = Pointer<Utf8> Function(Pointer<Utf8>);
 
 // Streaming: callback returns false to stop early, true to continue.
 typedef _SyniStreamCallbackC = Bool Function(Pointer<Utf8>, Pointer<Void>);
@@ -71,6 +72,7 @@ typedef _SyniVersionDart = Pointer<Utf8> Function();
 typedef _SyniCapabilitiesJsonDart = Pointer<Utf8> Function();
 typedef _SyniTelemetryJsonDart = Pointer<Utf8> Function(Pointer<Void>);
 typedef _SyniSetSessionCacheDirDart = void Function(Pointer<Utf8>);
+typedef _SyniAnswersPlanJsonDart = Pointer<Utf8> Function(Pointer<Utf8>);
 
 typedef _SyniEngineRunStreamJsonDart = Pointer<Utf8> Function(
   Pointer<Void>,
@@ -110,6 +112,7 @@ class SyniRuntimeFFI {
   static _SyniCapabilitiesJsonDart? _capabilitiesJson;
   static _SyniTelemetryJsonDart? _telemetryJson;
   static _SyniSetSessionCacheDirDart? _setSessionCacheDir;
+  static _SyniAnswersPlanJsonDart? _answersPlanJson;
 
   /// Force-load the native library and resolve function pointers.
   ///
@@ -157,6 +160,36 @@ class SyniRuntimeFFI {
     } on ArgumentError {
       // Runtime without the on-disk KV cache.
       _setSessionCacheDir = null;
+    }
+    try {
+      _answersPlanJson =
+          lib.lookupFunction<_SyniAnswersPlanJsonC, _SyniAnswersPlanJsonDart>(
+              'syni_answers_plan_json');
+    } on ArgumentError {
+      // Runtime < 0.8.0 (C ABI 2.0): no state answers.
+      _answersPlanJson = null;
+    }
+  }
+
+  /// `syni_answers_plan_json`: what a chat turn needs fetched from
+  /// core-runtime before it runs (runtime 0.8.0+). Needs no engine or model,
+  /// so it runs on the calling isolate. Returns the runtime's JSON (a plan or
+  /// a failure envelope), or null when the runtime predates state answers.
+  static String? answersPlanJson(String requestJson) {
+    initialize();
+    final f = _answersPlanJson;
+    if (f == null) return null;
+    final req = requestJson.toNativeUtf8();
+    try {
+      final out = f(req);
+      if (out == nullptr) return null;
+      try {
+        return out.toDartString();
+      } finally {
+        _stringFree!(out);
+      }
+    } finally {
+      malloc.free(req);
     }
   }
 

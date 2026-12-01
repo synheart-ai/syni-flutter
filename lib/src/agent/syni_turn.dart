@@ -75,6 +75,7 @@ class SyniTurnRequest {
     this.hsiContext,
     this.dialogue = const [],
     this.generation = const SyniGenerationProfile(),
+    this.state,
   });
 
   final String requestId;
@@ -91,6 +92,14 @@ class SyniTurnRequest {
   final Map<String, dynamic>? hsiContext;
   final List<SyniTurnMessage> dialogue;
   final SyniGenerationProfile generation;
+
+  /// The person's state for this turn (runtime 0.8.0+): readings, the
+  /// core-runtime facts [SyniAgent.answersPlan] asked for, device names,
+  /// today's date, tone and name, as the runtime's `answers::StateInput`.
+  /// With it the runtime answers about the person's state itself and checks
+  /// the reply against the facts; [SyniTurnResult.answer] says how. On an
+  /// older runtime it is ignored.
+  final Map<String, dynamic>? state;
 
   /// Deterministically compile the typed request into Runtime API 2.0.
   /// Public primarily for integration diagnostics and contract tests.
@@ -162,6 +171,7 @@ class SyniTurnRequest {
         penaltyFreq: generation.penaltyFreq,
         dryMultiplier: generation.dryMultiplier,
       ),
+      state: state,
     );
   }
 }
@@ -191,6 +201,7 @@ class SyniTurnResult {
     this.apiVersion,
     this.finishReason,
     this.provenance,
+    this.answer,
   });
 
   final String requestId;
@@ -199,6 +210,11 @@ class SyniTurnResult {
   final String? apiVersion;
   final String? finishReason;
   final SyniTurnProvenance? provenance;
+
+  /// How the runtime handled a state turn: whether the reply was checked,
+  /// why it was replaced, and which fact it brought up. Null on a turn
+  /// without [SyniTurnRequest.state] or on an older runtime.
+  final rt.SyniRuntimeAnswer? answer;
 }
 
 /// An event from [SyniAgent.turnStream].
