@@ -74,6 +74,31 @@ class SyniAgent {
   Future<rt.SyniRuntimeCapabilities> runtimeCapabilities() =>
       _runtime.capabilities();
 
+  /// What a chat turn needs before it runs, for a runtime that answers about
+  /// the person's state (0.8.0+, see [rt.SyniRuntimeCapabilities.supportsAnswers]):
+  /// a period's facts, how the person is now, or neither. Fetch only that
+  /// from core-runtime's space insights and pass it as
+  /// [SyniTurnRequest.state]. Needs no model, so it can run before one is
+  /// installed. Null when the runtime predates state answers.
+  rt.SyniAnswersPlan? answersPlan({
+    required String message,
+    List<SyniTurnMessage> dialogue = const [],
+    bool firstTurn = false,
+  }) =>
+      rt.SyniRuntime.answersPlan(
+        message: message,
+        messages: [
+          for (final m in dialogue)
+            rt.SyniRuntimeMessage(
+              role: m.role == SyniTurnMessageRole.assistant
+                  ? rt.SyniRuntimeMessageRole.assistant
+                  : rt.SyniRuntimeMessageRole.user,
+              content: m.content,
+            ),
+        ],
+        firstTurn: firstTurn,
+      );
+
   // -------------------------------------------------------------------------
   // Install / uninstall
   // -------------------------------------------------------------------------
@@ -308,6 +333,7 @@ class SyniAgent {
       backend: SyniTurnBackend.local,
       apiVersion: raw.apiVersion,
       finishReason: raw.finishReason,
+      answer: raw.answer,
       provenance: provenance == null
           ? null
           : SyniTurnProvenance(
