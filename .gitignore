@@ -41,3 +41,8 @@ example_mobile/pubspec.lock
 # Symlink the podspec prepare_command creates at pod-install time,
 # pointing at the consumer app's vendor dir. Never committed.
 ios/SyniRuntime.xcframework
+
+# Claude Code: personal files stay local; the shared settings.json is tracked
+# (it offers contributors the Synapse plugin).
+.claude/*
+!.claude/settings.json
