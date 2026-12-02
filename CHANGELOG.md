@@ -1,3 +1,35 @@
+## 0.5.0
+
+### Added
+
+- State answers, with syni-runtime 0.8.0 (C ABI 2.0). The runtime answers
+  questions about the person's state from the readings and facts the host
+  sends, and checks its reply against them.
+  - `SyniAgent.answersPlan` / `SyniRuntime.answersPlan` say which state a
+    turn needs: a period (day, week or month), now, or neither. Null when
+    the runtime predates it.
+  - `SyniTurnRequest.state` / `SyniRuntimeRequest.state` carry that state to
+    the runtime. On a state turn the persona's own prompt is left out of the
+    system turn, because the runtime writes the persona itself.
+  - `SyniTurnResult.answer` / `SyniRuntimeAnswer` say whether the reply was
+    checked or replaced, and which fact it brought up.
+  - `SyniRuntimeCapabilities.supportsAnswers`. Send `state` only when it is
+    true: an older runtime ignores it.
+
+### Fixed
+
+- A model download that lost its connection (screen off, app suspended,
+  network drop) now resumes from the bytes already on disk instead of
+  starting again from 0.
+  - The download goes to `<model>.part` and is renamed into place only when
+    complete and verified, so a partial file never looks installed.
+  - Resumes with a Range request, and falls back to a full download when the
+    server ignores Range.
+  - Short reads and stalled transfers are retried with backoff. A 5xx is
+    retried; a 4xx fails at once.
+  - A partial that runs out of attempts is kept for the next install.
+    `deleteModel` and a checksum mismatch remove it.
+
 ## 0.4.1
 
 ### Added
