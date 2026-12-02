@@ -24,9 +24,9 @@ class SyniInstaller {
     this.maxAttempts = 5,
     Duration Function(int attempt)? backoff,
     this.idleTimeout = const Duration(seconds: 60),
-  }) : _clientFactory = clientFactory ?? http.Client.new,
-       _modelsDirOverride = modelsDir,
-       _backoff = backoff ?? _defaultBackoff;
+  })  : _clientFactory = clientFactory ?? http.Client.new,
+        _modelsDirOverride = modelsDir,
+        _backoff = backoff ?? _defaultBackoff;
 
   final http.Client Function() _clientFactory;
   final Future<Directory> Function()? _modelsDirOverride;
@@ -251,8 +251,7 @@ class SyniInstaller {
             );
           }
           start = have;
-          total =
-              range.total ??
+          total = range.total ??
               (res.contentLength == null ? null : have + res.contentLength!);
         case 200:
           // Either a fresh download or a server that ignored the Range header:
