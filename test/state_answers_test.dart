@@ -15,6 +15,28 @@ void main() {
   );
 
   group('state on a turn', () {
+    test('leaves the persona to the runtime, keeping the host policy', () {
+      const request = SyniTurnRequest(
+        requestId: 'turn-2',
+        systemPolicy: 'Never diagnose.',
+        task: SyniTaskContract(instruction: 'Answer the latest message.'),
+        userMessage: 'How was my week?',
+        state: {'today': '2026-12-02'},
+      );
+      final system = request.toRuntimeRequest(persona).toJson()['system'];
+      expect(system, isNot(contains(persona.systemPrompt)));
+      expect(system, contains('Never diagnose.'));
+      expect(system, contains('Answer the latest message.'));
+
+      const plain = SyniTurnRequest(
+        requestId: 'turn-3',
+        task: SyniTaskContract(instruction: 'Answer the latest message.'),
+        userMessage: 'hi',
+      );
+      expect(plain.toRuntimeRequest(persona).toJson()['system'],
+          contains(persona.systemPrompt));
+    });
+
     test('is sent to the runtime as given', () {
       const state = {
         'today': '2026-12-01',

@@ -97,8 +97,10 @@ class SyniTurnRequest {
   /// core-runtime facts [SyniAgent.answersPlan] asked for, device names,
   /// today's date, tone and name, as the runtime's `answers::StateInput`.
   /// With it the runtime answers about the person's state itself and checks
-  /// the reply against the facts; [SyniTurnResult.answer] says how. On an
-  /// older runtime it is ignored.
+  /// the reply against the facts; [SyniTurnResult.answer] says how. The
+  /// persona's own prompt is then left out of the system turn, as the runtime
+  /// supplies the persona. Send it only to a runtime that
+  /// [SyniRuntimeCapabilities.supportsAnswers]: an older one ignores it.
   final Map<String, dynamic>? state;
 
   /// Deterministically compile the typed request into Runtime API 2.0.
@@ -122,8 +124,11 @@ class SyniTurnRequest {
       );
     }
 
+    // With [state], the runtime writes Syni's persona itself and adds this
+    // system after it as the host's policy: the host persona would only
+    // repeat it, and cost prompt tokens on every turn.
     final systemSections = <String>[
-      persona.systemPrompt.trim(),
+      if (state == null) persona.systemPrompt.trim(),
       if (systemPolicy?.trim().isNotEmpty == true) systemPolicy!.trim(),
       [
         if (task.id?.trim().isNotEmpty == true) 'Task: ${task.id!.trim()}',
