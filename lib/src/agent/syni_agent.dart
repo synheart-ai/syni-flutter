@@ -106,6 +106,9 @@ class SyniAgent {
   /// Install Syni: download + verify the model, load the engine, bind
   /// [persona]. Emits lifecycle events on [installState]; throws on failure
   /// (after emitting [SyniInstallFailed]).
+  ///
+  /// When [pauseInstall] stops the download, emits [SyniInstallPaused] and
+  /// returns without installing. Calling it again resumes the download.
   Future<void> install({
     required SyniPersona persona,
     required SyniModelSpec model,
@@ -113,8 +116,10 @@ class SyniAgent {
     if (currentState is SyniInstalling) {
       throw StateError('install already in progress');
     }
+    var downloaded = 0.0;
     try {
       void emit(SyniInstallStage stage, double progress) {
+        if (stage == SyniInstallStage.downloadingModel) downloaded = progress;
         _state.add(SyniInstalling(stage: stage, progress: progress));
       }
 
@@ -137,10 +142,25 @@ class SyniAgent {
         modelPath: modelPath,
         runtimeVersion: version,
       ));
+    } on SyniDownloadPaused {
+      _state.add(SyniInstallPaused(progress: downloaded));
     } catch (e) {
       _state.add(SyniInstallFailed(reason: e.toString(), cause: e));
       rethrow;
     }
+  }
+
+  /// Pauses the model download [install] is running. The bytes so far stay
+  /// on disk; [install] then emits [SyniInstallPaused] and returns, and a
+  /// later [install] resumes from them. Returns false, doing nothing, when
+  /// no download is running (verification and engine load are not paused).
+  bool pauseInstall() {
+    final s = currentState;
+    if (s is! SyniInstalling || s.stage != SyniInstallStage.downloadingModel) {
+      return false;
+    }
+    _installer.pause();
+    return true;
   }
 
   /// Cold-start restore: if the model + tokenizer are already on disk for
@@ -157,7 +177,15 @@ class SyniAgent {
     if (currentState is SyniInstalled || currentState is SyniInstalling) {
       return isInstalled;
     }
-    if (!await _installer.isModelOnDisk(model)) return false;
+    if (!await _installer.isModelOnDisk(model)) {
+      // A download left partway (paused, or cut off in an earlier run)
+      // shows as paused, so the host can offer to resume it.
+      final partial = await _installer.partialProgress(model);
+      if (partial != null && currentState is SyniNotInstalled) {
+        _state.add(SyniInstallPaused(progress: partial));
+      }
+      return false;
+    }
     // Files present — install() will skip the download (file exists check)
     // and go straight to engine load.
     try {

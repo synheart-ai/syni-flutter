@@ -19,6 +19,10 @@ class _ModelServer {
   int cutAfter = 0;
   int cutsLeft = 0;
   bool ignoreRange = false;
+
+  /// Send the model in 16 KB pieces this far apart, so a test can act
+  /// mid-download.
+  Duration? trickle;
   int? failWithStatus;
   final rangeHeaders = <String?>[];
 
@@ -67,8 +71,22 @@ class _ModelServer {
       socket.destroy();
       return;
     }
-    res.add(body);
-    await res.close();
+    final gap = trickle;
+    if (gap == null) {
+      res.add(body);
+      await res.close();
+      return;
+    }
+    try {
+      for (var i = 0; i < body.length; i += 16 * 1024) {
+        res.add(body.sublist(i, min(i + 16 * 1024, body.length)));
+        await res.flush();
+        await Future<void>.delayed(gap);
+      }
+      await res.close();
+    } catch (_) {
+      // The client went away (paused).
+    }
   }
 }
 
@@ -199,5 +217,43 @@ void main() {
     partFile().writeAsBytesSync([1, 2, 3]);
     await installer().deleteModel(spec());
     expect(partFile().existsSync(), isFalse);
+  });
+
+  test('pause stops the download, keeps its bytes, and install resumes',
+      () async {
+    server.trickle = const Duration(milliseconds: 20);
+    final i = installer();
+    var started = false;
+    final run = i.ensureModel(spec(), onProgress: (stage, p) {
+      if (!started && p > 0.1) {
+        started = true;
+        i.pause();
+      }
+    });
+    await expectLater(run, throwsA(isA<SyniDownloadPaused>()));
+    expect(modelFile().existsSync(), isFalse);
+    final kept = partFile().lengthSync();
+    expect(kept, greaterThan(0));
+    expect(await i.partialProgress(spec()), greaterThan(0));
+
+    server
+      ..trickle = null
+      ..rangeHeaders.clear();
+    final resumed = <double>[];
+    await i.ensureModel(spec(), onProgress: (stage, p) {
+      if (stage == SyniInstallStage.downloadingModel) resumed.add(p);
+    });
+    expect(resumed.first, greaterThan(0),
+        reason: 'the bar starts where the pause left it');
+    expect(server.rangeHeaders.first, 'bytes=$kept-',
+        reason: 'resuming asks only for the rest');
+    expect(modelFile().readAsBytesSync(), model);
+    expect(await i.partialProgress(spec()), isNull);
+  });
+
+  test('pause with no download running changes nothing', () async {
+    final i = installer()..pause();
+    await i.ensureModel(spec(), onProgress: (_, __) {});
+    expect(modelFile().readAsBytesSync(), model);
   });
 }

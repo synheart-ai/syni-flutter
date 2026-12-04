@@ -43,6 +43,32 @@ class SyniInstaller {
   static Duration _defaultBackoff(int attempt) =>
       Duration(seconds: 2 * attempt);
 
+  bool _paused = false;
+  http.Client? _activeClient;
+
+  /// Stops the download [ensureModel] is running. The bytes already on disk
+  /// are kept, and [ensureModel] then throws [SyniDownloadPaused]; calling
+  /// it again resumes from them. Does nothing once the download is over
+  /// (verification and engine load run to the end).
+  void pause() {
+    _paused = true;
+    _activeClient?.close();
+  }
+
+  /// How much of [spec]'s download is on disk but not finished, as a share
+  /// of the whole in `[0.0, 1.0)`; null when no partial download is there.
+  /// Measured against [SyniModelSpec.approxBytes], so it is approximate.
+  Future<double?> partialProgress(SyniModelSpec spec) async {
+    final dir = await _modelsDir();
+    if (File('${dir.path}/${spec.filename}').existsSync()) return null;
+    final part = File('${dir.path}/${spec.filename}$_partSuffix');
+    if (!part.existsSync()) return null;
+    final have = part.lengthSync();
+    if (spec.approxBytes <= 0) return 0.0;
+    // Same scale as ensureModel's progress: the model is the first 95%.
+    return (have / spec.approxBytes).clamp(0.0, 0.99) * 0.95;
+  }
+
   /// Where downloaded models live on the local filesystem.
   ///
   /// V1 uses the app's documents directory. V2 should move to the core
@@ -135,12 +161,18 @@ class SyniInstaller {
     SyniModelSpec spec, {
     required void Function(SyniInstallStage, double) onProgress,
   }) async {
+    _paused = false;
     final dir = await _modelsDir();
     final path = '${dir.path}/${spec.filename}';
     final file = File(path);
 
     if (!file.existsSync()) {
-      onProgress(SyniInstallStage.downloadingModel, 0.0);
+      // A resumed download starts the bar where it stopped, not at 0 until
+      // the server's first reply.
+      onProgress(
+        SyniInstallStage.downloadingModel,
+        await partialProgress(spec) ?? 0.0,
+      );
       await _download(
         spec.downloadUrl,
         file,
@@ -203,6 +235,7 @@ class SyniInstaller {
     final part = File('${outFile.path}$_partSuffix');
     Object? lastError;
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (_paused) throw const SyniDownloadPaused();
       try {
         await _downloadOnce(url, part, onProgress);
         if (outFile.existsSync()) outFile.deleteSync();
@@ -210,6 +243,8 @@ class SyniInstaller {
         onProgress(1.0);
         return;
       } on _Interrupted catch (e) {
+        // Closing the connection to pause lands here too.
+        if (_paused) throw const SyniDownloadPaused();
         lastError = e;
         if (attempt < maxAttempts) {
           await Future<void>.delayed(_backoff(attempt));
@@ -235,6 +270,7 @@ class SyniInstaller {
     final req = http.Request('GET', Uri.parse(url));
     if (have > 0) req.headers['Range'] = 'bytes=$have-';
     final client = _clientFactory();
+    _activeClient = client;
     try {
       final res = await client.send(req).timeout(idleTimeout);
       final int start;
@@ -277,6 +313,7 @@ class SyniInstaller {
       if (total != null && total > 0) onProgress(received / total);
       try {
         await for (final chunk in res.stream.timeout(idleTimeout)) {
+          if (_paused) throw _Interrupted('paused');
           sink.add(chunk);
           received += chunk.length;
           if (total != null && total > 0) onProgress(received / total);
@@ -304,6 +341,7 @@ class SyniInstaller {
     } on TimeoutException catch (e) {
       throw _Interrupted(e);
     } finally {
+      if (identical(_activeClient, client)) _activeClient = null;
       client.close();
     }
   }
@@ -337,6 +375,15 @@ class SyniInstallException implements Exception {
 
   @override
   String toString() => 'SyniInstallException: $message';
+}
+
+/// Thrown by [SyniInstaller.ensureModel] when [SyniInstaller.pause] stopped
+/// the download. The partial download is kept.
+class SyniDownloadPaused implements Exception {
+  const SyniDownloadPaused();
+
+  @override
+  String toString() => 'SyniDownloadPaused';
 }
 
 /// An attempt that was cut off and can be resumed.
