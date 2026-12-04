@@ -1,3 +1,25 @@
+## 0.6.0
+
+### Added
+
+- Pause and resume a model download.
+  - `SyniAgent.pauseInstall()` stops the download `install` is running and
+    keeps the bytes on disk. `install` then emits the new
+    `SyniInstallPaused(progress)` and returns; calling `install` again
+    resumes from those bytes.
+  - `restoreInstallIfReady` emits `SyniInstallPaused` when a download was
+    left partway (paused, or cut off in an earlier run), so the host can
+    offer Resume.
+  - A resumed download reports its progress from the bytes already on disk
+    straight away, instead of 0% until the server answers.
+  - `SyniInstaller.pause()`, `SyniInstaller.partialProgress()` and
+    `SyniDownloadPaused` for hosts that drive the installer directly.
+
+### Breaking
+
+- `SyniInstallState` has a new subtype, `SyniInstallPaused`. An exhaustive
+  `switch` over the install state needs a case for it.
+
 ## 0.5.0
 
 ### Added

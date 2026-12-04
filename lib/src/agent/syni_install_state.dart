@@ -47,6 +47,20 @@ class SyniInstalled extends SyniInstallState {
       'SyniInstalled(personaId: $personaId, runtime: $runtimeVersion)';
 }
 
+/// The model download was paused ([SyniAgent.pauseInstall]), or a download
+/// from an earlier run was left partway. [progress] is the share already on
+/// disk, in `[0.0, 1.0]`. Nothing is lost: [SyniAgent.install] picks up
+/// from those bytes.
+class SyniInstallPaused extends SyniInstallState {
+  const SyniInstallPaused({required this.progress});
+
+  final double progress;
+
+  @override
+  String toString() =>
+      'SyniInstallPaused(progress: ${(progress * 100).toStringAsFixed(1)}%)';
+}
+
 /// Install failed. [reason] is human-readable; [cause] is the underlying
 /// exception when available.
 class SyniInstallFailed extends SyniInstallState {
