@@ -1,3 +1,25 @@
+## 0.6.2
+
+### Fixed
+
+- `dispose()` stops every run before it frees the engine. A run in progress,
+  streaming or not, stops through `syni_engine_cancel` (runtime 0.9.0+), even
+  while it reads its prompt; queued runs stop at a shared flag checked before
+  each run starts and at each streamed token. A run stopped by dispose fails
+  with `SyniRuntimeError` code `CANCELLED`, never a cut-off final reply.
+- `dispose()` no longer kills the worker before it has freed the engine, which
+  left the engine allocated. It waits up to 30 s; if the engine is still being
+  freed then, the worker finishes in the background, and until it has,
+  `SyniRuntime.initialize` fails with code `BUSY` (retryable) rather than load
+  another model beside it.
+- `SyniRuntime.initialize` (and so `loadModel`) waits for a `dispose` still
+  freeing the previous engine, so two models are never loaded at once.
+  Concurrent `initialize` calls share one worker. An `initialize` whose spawn a
+  later `dispose` takes over fails with `disposed while initializing` instead of
+  keeping a disposed worker.
+- `runStream` on a disposed worker returns an error stream; it left an
+  unhandled async error behind.
+
 ## 0.6.1
 
 ### Fixed
@@ -13,8 +35,8 @@
   disposed before sending the dispose command, and the send refuses on a
   disposed worker, so the engine (model weights, Metal buffers, KV cache) stayed
   allocated after every `uninstall`, `deleteModel` and `SyniRuntime.dispose`. A
-  model switch on iPhone then held both models. Dispose now waits up to 30 s for
-  a run in progress before the isolate is killed.
+  model switch on iPhone then held both models. Dispose now waits up to 30 s
+  for a run in progress before the isolate is killed.
 
 ## 0.6.0
 

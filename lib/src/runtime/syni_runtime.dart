@@ -5,6 +5,8 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import 'ffi_bindings.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'isolate_worker.dart';
 import 'telemetry.dart';
 
@@ -464,16 +466,61 @@ class SyniRuntime {
   SyniRuntimeWorker? _worker;
   String? _modelPath;
 
+  /// A worker being spawned, so concurrent [initialize] calls share it.
+  Future<SyniRuntimeWorker>? _spawning;
+
+  /// A [dispose] still freeing the previous engine. [initialize] waits for it,
+  /// so a new model never loads while the old one is still in memory.
+  Future<void>? _disposing;
+
+  /// Bumped by every [dispose], so an [initialize] whose spawn a dispose took
+  /// over does not keep the disposed worker.
+  int _generation = 0;
+
+  /// Workers whose dispose has not confirmed the engine was freed yet. Loading
+  /// another model beside one could exhaust memory, so [initialize] refuses
+  /// until they confirm; each leaves this set when it does.
+  final _unfreed = <SyniRuntimeWorker>{};
+
   bool get isInitialized => _worker != null;
+
+  @visibleForTesting
+  SyniRuntimeWorker? get workerForTesting => _worker;
   String? get modelPath => _modelPath;
 
   /// Spawn the worker isolate. Safe to call multiple times.
   Future<void> initialize() async {
-    if (_worker != null) return;
-    try {
-      _worker = await SyniRuntimeWorker.spawn();
-    } catch (e) {
-      throw SyniRuntimeError('failed to spawn worker: $e');
+    while (true) {
+      final disposing = _disposing;
+      if (disposing != null) {
+        await disposing;
+        continue;
+      }
+      if (_unfreed.isNotEmpty) {
+        throw SyniRuntimeError(
+          'the previous model is still being freed; try again shortly',
+          code: 'BUSY',
+          retryable: true,
+        );
+      }
+      if (_worker != null) return;
+      final generation = _generation;
+      final spawning = _spawning ??= SyniRuntimeWorker.spawn();
+      final SyniRuntimeWorker w;
+      try {
+        w = await spawning;
+      } catch (e) {
+        throw SyniRuntimeError('failed to spawn worker: $e');
+      } finally {
+        if (identical(_spawning, spawning)) _spawning = null;
+      }
+      // A dispose began while this spawn ran and frees this worker. The
+      // dispose came later, so it wins.
+      if (generation != _generation) {
+        throw SyniRuntimeError('disposed while initializing');
+      }
+      _worker = w;
+      return;
     }
   }
 
@@ -630,6 +677,8 @@ class SyniRuntime {
     } on SyniRuntimeError {
       // Already typed (e.g. a failure envelope) — preserve code/retryable.
       rethrow;
+    } on SyniRunCancelled catch (e) {
+      throw SyniRuntimeError(e.message, code: 'CANCELLED');
     } on Exception catch (e) {
       throw SyniRuntimeError(e.toString());
     }
@@ -643,8 +692,9 @@ class SyniRuntime {
   ///   schema-validated final JSON.
   /// - On failure: a stream error.
   ///
-  /// V1 does not support mid-stream cancellation — let the stream complete
-  /// or close it on the consumer side and ignore further deltas.
+  /// Closing the subscription stops the generation at its next token. A
+  /// [dispose] during the run ends the stream with a [SyniRuntimeError] whose
+  /// code is `CANCELLED`.
   Stream<SyniRuntimeStreamChunk> runStream(
     SyniRuntimeRequest request, {
     SyniPreset preset = SyniPreset.chat,
@@ -656,11 +706,14 @@ class SyniRuntime {
         'Model not loaded. Call loadModel() or downloadModel() first.',
       );
     }
-    await for (final chunk in _worker!.runStream(
-      preset.value,
-      seed,
-      jsonEncode(request.toJson()),
-    )) {
+    final chunks = _worker!
+        .runStream(preset.value, seed, jsonEncode(request.toJson()))
+        .handleError(
+          (Object e) => throw SyniRuntimeError((e as SyniRunCancelled).message,
+              code: 'CANCELLED'),
+          test: (e) => e is SyniRunCancelled,
+        );
+    await for (final chunk in chunks) {
       // The final chunk carries the runtime's response JSON, which may be a
       // `{"ok":false,"error":{…}}` failure envelope. Surface it as a typed
       // stream error rather than emitting an envelope as if it were content.
@@ -681,10 +734,34 @@ class SyniRuntime {
 
   /// Free the engine and terminate the worker isolate. The instance can be
   /// re-initialized after dispose by calling [initialize] again.
-  Future<void> dispose() async {
-    final w = _worker;
+  Future<void> dispose() {
+    _generation++;
+    final run = _dispose(_disposing);
+    _disposing = run;
+    return run.whenComplete(() {
+      if (identical(_disposing, run)) _disposing = null;
+    });
+  }
+
+  Future<void> _dispose(Future<void>? before) async {
+    if (before != null) await before;
+    final spawning = _spawning;
+    final current = _worker;
     _worker = null;
     _modelPath = null;
-    await w?.dispose();
+    final workers = <SyniRuntimeWorker>[if (current != null) current];
+    if (spawning != null) {
+      try {
+        final w = await spawning;
+        if (!identical(w, current)) workers.add(w);
+      } catch (_) {}
+    }
+    for (final w in workers) {
+      await w.dispose();
+      if (!w.engineFreed) {
+        _unfreed.add(w);
+        w.freed.then((_) => _unfreed.remove(w));
+      }
+    }
   }
 }
