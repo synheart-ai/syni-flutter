@@ -27,11 +27,43 @@ void main() {
 
   test('dispose during spawn leaves no worker behind', () async {
     final runtime = SyniRuntime(sessionCache: false);
-    final init = runtime.initialize();
+    final init = expectLater(
+      runtime.initialize(),
+      throwsA(isA<SyniRuntimeError>()),
+    );
     await runtime.dispose();
+    // The later dispose wins: the spawn it took over is freed.
     await init;
-    // initialize finished before dispose took the worker, so it was freed.
     expect(runtime.isInitialized, isFalse);
+  });
+
+  test('initialize racing a dispose of its spawn ends with a live worker',
+      () async {
+    final runtime = SyniRuntime(sessionCache: false);
+    // A spawns; D takes that spawn over; B comes after D.
+    final a = expectLater(
+      runtime.initialize(),
+      throwsA(isA<SyniRuntimeError>()),
+    );
+    final d = runtime.dispose();
+    final b = runtime.initialize();
+    await Future.wait([a, d, b]);
+    final w = runtime.workerForTesting;
+    expect(w, isNotNull);
+    expect(w!.isDisposed, isFalse);
+    await runtime.dispose();
+  });
+
+  test('worker dispose confirms the engine was freed', () async {
+    final worker = await SyniRuntimeWorker.spawn();
+    await worker.dispose().timeout(const Duration(seconds: 5));
+    expect(worker.engineFreed, isTrue);
+  });
+
+  test('a stream started after dispose fails as disposed', () async {
+    final worker = await SyniRuntimeWorker.spawn();
+    await worker.dispose();
+    expect(worker.runStream(2, 0, '{}').drain<void>(), throwsStateError);
   });
 
   test('worker dispose reaches the worker and completes', () async {

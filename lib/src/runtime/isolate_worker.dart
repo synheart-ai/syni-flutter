@@ -41,6 +41,16 @@ class SyniRuntimeStreamFinal extends SyniRuntimeStreamChunk {
 // result of that single command. The reply is either the success value or
 // an [Exception]; the main side translates the exception back to throw.
 
+/// A run stopped because the worker is being disposed: before it started, or
+/// partway, in which case its output is incomplete and not returned.
+class SyniRunCancelled implements Exception {
+  const SyniRunCancelled(
+      [this.message = 'run cancelled: the runtime is being disposed']);
+  final String message;
+  @override
+  String toString() => 'SyniRunCancelled: $message';
+}
+
 sealed class _Cmd {
   const _Cmd(this.reply);
   final SendPort reply;
@@ -52,10 +62,19 @@ class _CmdLoadModel extends _Cmd {
 }
 
 class _CmdRunJson extends _Cmd {
-  _CmdRunJson(super.reply, this.preset, this.seed, this.requestJson);
+  _CmdRunJson(
+    super.reply,
+    this.preset,
+    this.seed,
+    this.requestJson,
+    this.stopFlagAddress,
+  );
   final int preset; // SyniPreset.value
   final int seed;
   final String requestJson;
+
+  /// The worker's stop flag (see [SyniRuntimeWorker.dispose]).
+  final int stopFlagAddress;
 }
 
 /// Streaming request. [streamPort] receives each chunk as a String;
@@ -69,6 +88,7 @@ class _CmdRunStream extends _Cmd {
     this.seed,
     this.requestJson,
     this.cancelFlagAddress,
+    this.stopFlagAddress,
   );
   final SendPort streamPort;
   final int preset;
@@ -79,6 +99,9 @@ class _CmdRunStream extends _Cmd {
   /// Read from the stream callback, which runs on the worker's thread while
   /// it is blocked in the FFI call (it can't receive messages then).
   final int cancelFlagAddress;
+
+  /// The worker's stop flag (see [SyniRuntimeWorker.dispose]).
+  final int stopFlagAddress;
 }
 
 class _CmdVersion extends _Cmd {
@@ -126,6 +149,19 @@ class SyniRuntimeWorker {
   final Isolate _isolate;
   bool _disposed = false;
 
+  /// Set by [dispose]: every run checks it before it starts and at each token.
+  /// Freed only once the worker has confirmed the dispose, since a run may
+  /// read it until then.
+  final _stop = CancelFlag();
+
+  /// Whether the worker confirmed that it freed the engine. False after a
+  /// [dispose] that timed out: the engine may still hold its memory.
+  bool get engineFreed => _engineFreed;
+
+  /// Whether [dispose] has been called.
+  bool get isDisposed => _disposed;
+  bool _engineFreed = false;
+
   /// Cancel flags of streams the worker has not replied to yet, so [dispose]
   /// can stop them instead of waiting for them to finish.
   final _running = <CancelFlag>{};
@@ -161,7 +197,7 @@ class SyniRuntimeWorker {
 
   Future<String> runJson(int preset, int seed, String requestJson) =>
       _send<String>(
-        (reply) => _CmdRunJson(reply, preset, seed, requestJson),
+        (reply) => _CmdRunJson(reply, preset, seed, requestJson, _stop.address),
       );
 
   /// Run streaming inference. Returns a [Stream] that emits each token
@@ -180,6 +216,9 @@ class SyniRuntimeWorker {
     int seed,
     String requestJson,
   ) {
+    if (_disposed) {
+      return Stream.error(StateError('SyniRuntimeWorker is disposed'));
+    }
     final cancelFlag = CancelFlag();
     final controller = StreamController<SyniRuntimeStreamChunk>(
       onCancel: cancelFlag.cancel,
@@ -198,7 +237,11 @@ class SyniRuntimeWorker {
       // The worker is done with the flag once it has replied.
       _running.remove(cancelFlag);
       cancelFlag.free();
-      if (result is Exception) {
+      if (_disposed && result is! Exception) {
+        // Stopped by dispose, or finished during it: either way the caller is
+        // abandoning the run, and a stopped run's text is cut off.
+        controller.addError(const SyniRunCancelled());
+      } else if (result is Exception) {
         controller.addError(result);
       } else if (result is String) {
         controller.add(SyniRuntimeStreamFinal(result));
@@ -208,23 +251,16 @@ class SyniRuntimeWorker {
       await controller.close();
     });
 
-    if (_disposed) {
-      controller.addError(StateError('SyniRuntimeWorker is disposed'));
-      streamRx.close();
-      replyRx.close();
-      cancelFlag.free();
-      controller.close();
-    } else {
-      _running.add(cancelFlag);
-      _workerPort.send(_CmdRunStream(
-        replyRx.sendPort,
-        streamRx.sendPort,
-        preset,
-        seed,
-        requestJson,
-        cancelFlag.address,
-      ));
-    }
+    _running.add(cancelFlag);
+    _workerPort.send(_CmdRunStream(
+      replyRx.sendPort,
+      streamRx.sendPort,
+      preset,
+      seed,
+      requestJson,
+      cancelFlag.address,
+      _stop.address,
+    ));
 
     return controller.stream;
   }
@@ -242,13 +278,18 @@ class SyniRuntimeWorker {
       _send<String?>((reply) => _CmdTelemetry(reply));
 
   /// Free the native engine and terminate the worker isolate.
-  static const _disposeTimeout = Duration(seconds: 30);
+  ///
+  /// Stops every run first (running or queued, streaming or not) at its next
+  /// check, then waits for the worker to free the engine. Runs end within
+  /// their own generation time limits, so the wait is bounded; [_disposeTimeout]
+  /// only guards against a worker that never answers, and then [engineFreed]
+  /// stays false.
+  static const _disposeTimeout = Duration(minutes: 5);
 
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    // The worker handles commands in order, so the dispose command waits for
-    // any stream still generating. Stop those at their next token first.
+    _stop.cancel();
     for (final flag in _running) {
       flag.cancel();
     }
@@ -258,8 +299,11 @@ class SyniRuntimeWorker {
     try {
       await _request<void>((reply) => _CmdDispose(reply))
           .timeout(_disposeTimeout);
+      _engineFreed = true;
+      _stop.free();
     } catch (_) {
-      // Worker died or is stuck; fall through to kill.
+      // The worker died or never answered. Leave _stop allocated: a run may
+      // still read it.
     }
     _isolate.kill(priority: Isolate.immediate);
   }
@@ -267,6 +311,9 @@ class SyniRuntimeWorker {
   // -------------------------------------------------------------------------
   // Worker isolate entry point
   // -------------------------------------------------------------------------
+
+  static bool _flagSet(int address) =>
+      Pointer<Int32>.fromAddress(address).value != 0;
 
   static void _entry(SendPort mainPort) {
     final inbox = ReceivePort();
@@ -306,8 +353,13 @@ class SyniRuntimeWorker {
               :final reply,
               :final preset,
               :final seed,
-              :final requestJson
+              :final requestJson,
+              :final stopFlagAddress
             ):
+            if (_flagSet(stopFlagAddress)) {
+              respond(reply, const SyniRunCancelled());
+              return;
+            }
             if (engine == null) {
               respond(
                 reply,
@@ -333,8 +385,14 @@ class SyniRuntimeWorker {
               :final preset,
               :final seed,
               :final requestJson,
-              :final cancelFlagAddress
+              :final cancelFlagAddress,
+              :final stopFlagAddress
             ):
+            // Queued behind a run that dispose stopped: do not start at all.
+            if (_flagSet(stopFlagAddress) || _flagSet(cancelFlagAddress)) {
+              respond(reply, const SyniRunCancelled());
+              return;
+            }
             if (engine == null) {
               respond(
                 reply,
@@ -351,7 +409,7 @@ class SyniRuntimeWorker {
               requestJson,
               (chunk) {
                 // Cancelled: refuse the token so the runtime stops writing.
-                if (Pointer<Int32>.fromAddress(cancelFlagAddress).value != 0) {
+                if (_flagSet(cancelFlagAddress) || _flagSet(stopFlagAddress)) {
                   return false;
                 }
                 try {

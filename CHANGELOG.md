@@ -2,13 +2,21 @@
 
 ### Fixed
 
-- `dispose()` stops any stream still generating before it frees the engine.
-  The worker handles commands in order, so the dispose waited behind a long
-  reply and, past 30 s, the isolate was killed before the engine was freed.
+- `dispose()` stops every run before it frees the engine: streaming or not,
+  running or queued. A shared stop flag is checked before a run starts and at
+  each token, so the dispose no longer waits behind a long reply. A stream it
+  stops ends with the new `SyniRunCancelled` error, not a cut-off final reply.
+- `dispose()` waits for the worker to confirm the engine is freed instead of
+  killing the isolate after 30 s, which left the engine allocated. If the
+  worker never answers (5 min), `SyniRuntime.initialize` refuses to load
+  another model rather than load it beside the old one.
 - `SyniRuntime.initialize` (and so `loadModel`) waits for a `dispose` still
-  freeing the previous engine, so two models are never loaded at once, and
-  concurrent `initialize` calls share one worker. A `dispose` during spawning
-  frees the worker being spawned.
+  freeing the previous engine, so two models are never loaded at once.
+  Concurrent `initialize` calls share one worker. An `initialize` whose spawn a
+  later `dispose` takes over fails with `disposed while initializing` instead of
+  keeping a disposed worker.
+- `runStream` on a disposed worker returns an error stream; it left an
+  unhandled async error behind.
 
 ## 0.6.1
 
