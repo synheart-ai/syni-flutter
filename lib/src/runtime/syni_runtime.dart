@@ -464,16 +464,29 @@ class SyniRuntime {
   SyniRuntimeWorker? _worker;
   String? _modelPath;
 
+  /// A worker being spawned, so concurrent [initialize] calls share it.
+  Future<SyniRuntimeWorker>? _spawning;
+
+  /// A [dispose] still freeing the previous engine. [initialize] waits for it,
+  /// so a new model never loads while the old one is still in memory.
+  Future<void>? _disposing;
+
   bool get isInitialized => _worker != null;
   String? get modelPath => _modelPath;
 
   /// Spawn the worker isolate. Safe to call multiple times.
   Future<void> initialize() async {
+    for (var d = _disposing; d != null; d = _disposing) {
+      await d;
+    }
     if (_worker != null) return;
+    final spawning = _spawning ??= SyniRuntimeWorker.spawn();
     try {
-      _worker = await SyniRuntimeWorker.spawn();
+      _worker = await spawning;
     } catch (e) {
       throw SyniRuntimeError('failed to spawn worker: $e');
+    } finally {
+      if (identical(_spawning, spawning)) _spawning = null;
     }
   }
 
@@ -682,9 +695,23 @@ class SyniRuntime {
   /// Free the engine and terminate the worker isolate. The instance can be
   /// re-initialized after dispose by calling [initialize] again.
   Future<void> dispose() async {
+    // A worker still spawning would otherwise land in _worker after this.
+    final spawning = _spawning;
+    if (spawning != null) {
+      try {
+        await spawning;
+      } catch (_) {}
+    }
     final w = _worker;
     _worker = null;
     _modelPath = null;
-    await w?.dispose();
+    if (w == null) return _disposing;
+    final disposing = w.dispose();
+    _disposing = disposing;
+    try {
+      await disposing;
+    } finally {
+      if (identical(_disposing, disposing)) _disposing = null;
+    }
   }
 }

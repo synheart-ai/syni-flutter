@@ -126,6 +126,10 @@ class SyniRuntimeWorker {
   final Isolate _isolate;
   bool _disposed = false;
 
+  /// Cancel flags of streams the worker has not replied to yet, so [dispose]
+  /// can stop them instead of waiting for them to finish.
+  final _running = <CancelFlag>{};
+
   /// Spawn a worker isolate and wait for it to report back its inbox port.
   static Future<SyniRuntimeWorker> spawn() async {
     final init = ReceivePort();
@@ -192,6 +196,7 @@ class SyniRuntimeWorker {
       streamRx.close();
       replyRx.close();
       // The worker is done with the flag once it has replied.
+      _running.remove(cancelFlag);
       cancelFlag.free();
       if (result is Exception) {
         controller.addError(result);
@@ -210,6 +215,7 @@ class SyniRuntimeWorker {
       cancelFlag.free();
       controller.close();
     } else {
+      _running.add(cancelFlag);
       _workerPort.send(_CmdRunStream(
         replyRx.sendPort,
         streamRx.sendPort,
@@ -241,10 +247,14 @@ class SyniRuntimeWorker {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    // The worker handles commands in order, so the dispose command waits for
+    // any stream still generating. Stop those at their next token first.
+    for (final flag in _running) {
+      flag.cancel();
+    }
     // Through _request, not _send: _send refuses once _disposed is set, so the
     // command never reached the worker and the engine (model, Metal buffers, KV
-    // cache) stayed allocated after every dispose. The worker handles commands
-    // in order, so this frees the engine after any run still in progress.
+    // cache) stayed allocated after every dispose.
     try {
       await _request<void>((reply) => _CmdDispose(reply))
           .timeout(_disposeTimeout);

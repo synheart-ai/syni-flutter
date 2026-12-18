@@ -13,8 +13,13 @@
   disposed before sending the dispose command, and the send refuses on a
   disposed worker, so the engine (model weights, Metal buffers, KV cache) stayed
   allocated after every `uninstall`, `deleteModel` and `SyniRuntime.dispose`. A
-  model switch on iPhone then held both models. Dispose now waits up to 30 s for
-  a run in progress before the isolate is killed.
+  model switch on iPhone then held both models. Dispose now stops any stream
+  still generating, waits up to 30 s for the worker to free the engine, then
+  kills the isolate.
+- `SyniRuntime.initialize` (and so `loadModel`) waits for a `dispose` still
+  freeing the previous engine, so two models are never loaded at once, and
+  concurrent `initialize` calls share one worker. A `dispose` during spawning
+  frees the worker being spawned.
 
 ## 0.6.0
 
