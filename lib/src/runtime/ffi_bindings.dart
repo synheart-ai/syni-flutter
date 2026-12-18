@@ -31,6 +31,8 @@ typedef _SyniEngineNewC = Pointer<Void> Function();
 typedef _SyniEngineNewWithModelC = Pointer<Void> Function(Pointer<Utf8>);
 typedef _SyniEngineLoadModelC = Bool Function(Pointer<Void>, Pointer<Utf8>);
 typedef _SyniEngineFreeC = Void Function(Pointer<Void>);
+typedef _SyniEngineCancelC = Bool Function(Pointer<Void>);
+typedef _SyniEngineCancelDart = bool Function(Pointer<Void>);
 typedef _SyniStringFreeC = Void Function(Pointer<Utf8>);
 typedef _SyniEngineRunJsonC = Pointer<Utf8> Function(
   Pointer<Void>,
@@ -101,6 +103,7 @@ class SyniRuntimeFFI {
   SyniRuntimeFFI._();
 
   static DynamicLibrary? _lib;
+  static _SyniEngineCancelDart? _engineCancel;
   static _SyniEngineNewDart? _engineNew;
   static _SyniEngineNewWithModelDart? _engineNewWithModel;
   static _SyniEngineLoadModelDart? _engineLoadModel;
@@ -154,6 +157,14 @@ class SyniRuntimeFFI {
     _telemetryJson =
         lib.lookupFunction<_SyniTelemetryJsonC, _SyniTelemetryJsonDart>(
             'syni_telemetry_json');
+    try {
+      _engineCancel =
+          lib.lookupFunction<_SyniEngineCancelC, _SyniEngineCancelDart>(
+              'syni_engine_cancel');
+    } on ArgumentError {
+      // Runtime before syni_engine_cancel.
+      _engineCancel = null;
+    }
     try {
       _setSessionCacheDir = lib.lookupFunction<_SyniSetSessionCacheDirC,
           _SyniSetSessionCacheDirDart>('syni_set_session_cache_dir');
@@ -239,6 +250,16 @@ class SyniRuntimeFFI {
     } finally {
       malloc.free(pathPtr);
     }
+  }
+
+  /// Stops the runs in progress on [engine], even while they read their
+  /// prompt; each returns a `CANCELLED` failure envelope. Thread-safe, so it may
+  /// be called from another isolate than the one running, but never beside
+  /// [engineLoadModel] or [engineFree] on the same engine. Returns false when
+  /// nothing was running or the runtime lacks the call.
+  static bool engineCancel(SyniEngineNative engine) {
+    initialize();
+    return _engineCancel?.call(engine) ?? false;
   }
 
   static void engineFree(SyniEngineNative engine) {

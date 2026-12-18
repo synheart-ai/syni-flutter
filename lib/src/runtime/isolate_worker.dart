@@ -192,8 +192,21 @@ class SyniRuntimeWorker {
     return res as T;
   }
 
-  Future<void> loadModel(String path) =>
-      _send<void>((reply) => _CmdLoadModel(reply, path));
+  Future<void> loadModel(String path) async {
+    _loading++;
+    try {
+      _engineAddress = await _send<int>((reply) => _CmdLoadModel(reply, path));
+    } finally {
+      _loading--;
+    }
+  }
+
+  /// The worker's engine, for [dispose] to cancel runs on. 0 before a load.
+  int _engineAddress = 0;
+
+  /// Loads sent and not answered yet: `syni_engine_cancel` must not run beside
+  /// one.
+  int _loading = 0;
 
   Future<String> runJson(int preset, int seed, String requestJson) =>
       _send<String>(
@@ -280,10 +293,10 @@ class SyniRuntimeWorker {
 
   /// Free the native engine and terminate the worker isolate.
   ///
-  /// Stops every streaming run, running or queued, and every queued
-  /// non-streaming run, then asks the worker to free the engine. A
-  /// non-streaming run already generating cannot be stopped from here and
-  /// finishes first, within its own generation time limit.
+  /// Stops every run, running or queued, streaming or not, then asks the worker
+  /// to free the engine. A run in progress stops through `syni_engine_cancel`
+  /// (runtime 0.9.0+) within about a prompt slice; with an older runtime a
+  /// non-streaming run already generating finishes first.
   ///
   /// Waits up to [_disposeWait] for the engine to be freed. If it has not been
   /// by then, [engineFreed] is false and the worker keeps going: [freed]
@@ -300,6 +313,14 @@ class SyniRuntimeWorker {
     _stop.cancel();
     for (final flag in _running) {
       flag.cancel();
+    }
+    // A run already in progress, streaming or not and even while it reads its
+    // prompt, stops within a prompt slice. No load is running (they go
+    // through _send, which refuses now), and the free comes after.
+    if (_engineAddress != 0 && _loading == 0) {
+      try {
+        SyniRuntimeFFI.engineCancel(Pointer<Void>.fromAddress(_engineAddress));
+      } catch (_) {/* runtime without the call */}
     }
     // Through _request, not _send: _send refuses once _disposed is set, so the
     // command never reached the worker and the engine (model, Metal buffers, KV
@@ -356,7 +377,7 @@ class SyniRuntimeWorker {
                 return;
               }
             }
-            respond(reply, null);
+            respond(reply, engine!.address);
 
           case _CmdRunJson(
               :final reply,

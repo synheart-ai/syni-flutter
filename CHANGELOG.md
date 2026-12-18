@@ -2,12 +2,11 @@
 
 ### Fixed
 
-- `dispose()` stops runs before it frees the engine. A shared stop flag is
-  checked before any run starts and at each streamed token, so streams (running
-  or queued) and queued non-streaming runs stop. A non-streaming run already
-  generating finishes first, within its generation time limit. A run stopped
-  by dispose fails with `SyniRuntimeError` code `CANCELLED`, never a cut-off
-  final reply.
+- `dispose()` stops every run before it frees the engine. A run in progress,
+  streaming or not, stops through `syni_engine_cancel` (runtime 0.9.0+), even
+  while it reads its prompt; queued runs stop at a shared flag checked before
+  each run starts and at each streamed token. A run stopped by dispose fails
+  with `SyniRuntimeError` code `CANCELLED`, never a cut-off final reply.
 - `dispose()` no longer kills the worker before it has freed the engine, which
   left the engine allocated. It waits up to 30 s; if the engine is still being
   freed then, the worker finishes in the background, and until it has,
