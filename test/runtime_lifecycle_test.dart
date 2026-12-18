@@ -58,6 +58,7 @@ void main() {
     final worker = await SyniRuntimeWorker.spawn();
     await worker.dispose().timeout(const Duration(seconds: 5));
     expect(worker.engineFreed, isTrue);
+    await worker.freed.timeout(const Duration(seconds: 1));
   });
 
   test('a stream started after dispose fails as disposed', () async {

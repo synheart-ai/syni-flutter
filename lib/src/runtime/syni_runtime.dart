@@ -477,9 +477,10 @@ class SyniRuntime {
   /// over does not keep the disposed worker.
   int _generation = 0;
 
-  /// Set when a dispose could not confirm the engine was freed. Loading
-  /// another model beside it could exhaust memory, so [initialize] refuses.
-  bool _engineLeaked = false;
+  /// Workers whose dispose has not confirmed the engine was freed yet. Loading
+  /// another model beside one could exhaust memory, so [initialize] refuses
+  /// until they confirm; each leaves this set when it does.
+  final _unfreed = <SyniRuntimeWorker>{};
 
   bool get isInitialized => _worker != null;
 
@@ -495,9 +496,11 @@ class SyniRuntime {
         await disposing;
         continue;
       }
-      if (_engineLeaked) {
+      if (_unfreed.isNotEmpty) {
         throw SyniRuntimeError(
-          'the previous model could not be freed; restart the app to load another',
+          'the previous model is still being freed; try again shortly',
+          code: 'BUSY',
+          retryable: true,
         );
       }
       if (_worker != null) return;
@@ -674,6 +677,8 @@ class SyniRuntime {
     } on SyniRuntimeError {
       // Already typed (e.g. a failure envelope) — preserve code/retryable.
       rethrow;
+    } on SyniRunCancelled catch (e) {
+      throw SyniRuntimeError(e.message, code: 'CANCELLED');
     } on Exception catch (e) {
       throw SyniRuntimeError(e.toString());
     }
@@ -687,8 +692,9 @@ class SyniRuntime {
   ///   schema-validated final JSON.
   /// - On failure: a stream error.
   ///
-  /// V1 does not support mid-stream cancellation — let the stream complete
-  /// or close it on the consumer side and ignore further deltas.
+  /// Closing the subscription stops the generation at its next token. A
+  /// [dispose] during the run ends the stream with a [SyniRuntimeError] whose
+  /// code is `CANCELLED`.
   Stream<SyniRuntimeStreamChunk> runStream(
     SyniRuntimeRequest request, {
     SyniPreset preset = SyniPreset.chat,
@@ -700,11 +706,14 @@ class SyniRuntime {
         'Model not loaded. Call loadModel() or downloadModel() first.',
       );
     }
-    await for (final chunk in _worker!.runStream(
-      preset.value,
-      seed,
-      jsonEncode(request.toJson()),
-    )) {
+    final chunks = _worker!
+        .runStream(preset.value, seed, jsonEncode(request.toJson()))
+        .handleError(
+          (Object e) => throw SyniRuntimeError((e as SyniRunCancelled).message,
+              code: 'CANCELLED'),
+          test: (e) => e is SyniRunCancelled,
+        );
+    await for (final chunk in chunks) {
       // The final chunk carries the runtime's response JSON, which may be a
       // `{"ok":false,"error":{…}}` failure envelope. Surface it as a typed
       // stream error rather than emitting an envelope as if it were content.
@@ -749,7 +758,10 @@ class SyniRuntime {
     }
     for (final w in workers) {
       await w.dispose();
-      if (!w.engineFreed) _engineLeaked = true;
+      if (!w.engineFreed) {
+        _unfreed.add(w);
+        w.freed.then((_) => _unfreed.remove(w));
+      }
     }
   }
 }

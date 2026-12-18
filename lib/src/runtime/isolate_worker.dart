@@ -237,9 +237,10 @@ class SyniRuntimeWorker {
       // The worker is done with the flag once it has replied.
       _running.remove(cancelFlag);
       cancelFlag.free();
-      if (_disposed && result is! Exception) {
+      if (_disposed) {
         // Stopped by dispose, or finished during it: either way the caller is
-        // abandoning the run, and a stopped run's text is cut off.
+        // abandoning the run, and a stopped run's text is cut off (or the
+        // engine returned nothing for it).
         controller.addError(const SyniRunCancelled());
       } else if (result is Exception) {
         controller.addError(result);
@@ -279,15 +280,22 @@ class SyniRuntimeWorker {
 
   /// Free the native engine and terminate the worker isolate.
   ///
-  /// Stops every run first (running or queued, streaming or not) at its next
-  /// check, then waits for the worker to free the engine. Runs end within
-  /// their own generation time limits, so the wait is bounded; [_disposeTimeout]
-  /// only guards against a worker that never answers, and then [engineFreed]
-  /// stays false.
-  static const _disposeTimeout = Duration(minutes: 5);
+  /// Stops every streaming run, running or queued, and every queued
+  /// non-streaming run, then asks the worker to free the engine. A
+  /// non-streaming run already generating cannot be stopped from here and
+  /// finishes first, within its own generation time limit.
+  ///
+  /// Waits up to [_disposeWait] for the engine to be freed. If it has not been
+  /// by then, [engineFreed] is false and the worker keeps going: [freed]
+  /// completes, and the isolate is killed, once it has.
+  static const _disposeWait = Duration(seconds: 30);
+
+  /// Completes when the worker has freed the engine.
+  Future<void> get freed => _freed.future;
+  final _freed = Completer<void>();
 
   Future<void> dispose() async {
-    if (_disposed) return;
+    if (_disposed) return _freed.future.timeout(_disposeWait, onTimeout: () {});
     _disposed = true;
     _stop.cancel();
     for (final flag in _running) {
@@ -296,16 +304,17 @@ class SyniRuntimeWorker {
     // Through _request, not _send: _send refuses once _disposed is set, so the
     // command never reached the worker and the engine (model, Metal buffers, KV
     // cache) stayed allocated after every dispose.
-    try {
-      await _request<void>((reply) => _CmdDispose(reply))
-          .timeout(_disposeTimeout);
+    _request<void>((reply) => _CmdDispose(reply)).then((_) {
       _engineFreed = true;
       _stop.free();
-    } catch (_) {
-      // The worker died or never answered. Leave _stop allocated: a run may
-      // still read it.
-    }
-    _isolate.kill(priority: Isolate.immediate);
+      _isolate.kill(priority: Isolate.immediate);
+      _freed.complete();
+    }, onError: (Object _) {
+      // The worker died: nothing left to free, and nothing reads _stop.
+      _isolate.kill(priority: Isolate.immediate);
+      _freed.complete();
+    });
+    await _freed.future.timeout(_disposeWait, onTimeout: () {});
   }
 
   // -------------------------------------------------------------------------
