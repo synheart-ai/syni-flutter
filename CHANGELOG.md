@@ -9,6 +9,12 @@
   allocation aborted with "BUG IN CLIENT OF LIBMALLOC: memory corruption of
   free block" (seen on iPhone with Syni 1 and Qwen). The flag is now a
   `CancelFlag` that ignores cancels once freed.
+- `SyniRuntimeWorker.dispose()` frees the native engine. It marked the worker
+  disposed before sending the dispose command, and the send refuses on a
+  disposed worker, so the engine (model weights, Metal buffers, KV cache) stayed
+  allocated after every `uninstall`, `deleteModel` and `SyniRuntime.dispose`. A
+  model switch on iPhone then held both models. Dispose now waits up to 30 s for
+  a run in progress before the isolate is killed.
 
 ## 0.6.0
 
