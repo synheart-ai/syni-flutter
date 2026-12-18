@@ -2,8 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:isolate';
 
-import 'package:ffi/ffi.dart';
-
+import 'cancel_flag.dart';
 import 'ffi_bindings.dart';
 
 // ---------------------------------------------------------------------------
@@ -140,6 +139,11 @@ class SyniRuntimeWorker {
     if (_disposed) {
       throw StateError('SyniRuntimeWorker is disposed');
     }
+    return _request<T>(build);
+  }
+
+  /// [_send] without the disposed check, for the dispose command itself.
+  Future<T> _request<T>(_Cmd Function(SendPort reply) build) async {
     final rx = ReceivePort();
     _workerPort.send(build(rx.sendPort));
     final res = await rx.first;
@@ -172,9 +176,9 @@ class SyniRuntimeWorker {
     int seed,
     String requestJson,
   ) {
-    final cancelFlag = calloc<Int32>();
+    final cancelFlag = CancelFlag();
     final controller = StreamController<SyniRuntimeStreamChunk>(
-      onCancel: () => cancelFlag.value = 1,
+      onCancel: cancelFlag.cancel,
     );
     final streamRx = ReceivePort();
     final replyRx = ReceivePort();
@@ -188,7 +192,7 @@ class SyniRuntimeWorker {
       streamRx.close();
       replyRx.close();
       // The worker is done with the flag once it has replied.
-      calloc.free(cancelFlag);
+      cancelFlag.free();
       if (result is Exception) {
         controller.addError(result);
       } else if (result is String) {
@@ -203,7 +207,7 @@ class SyniRuntimeWorker {
       controller.addError(StateError('SyniRuntimeWorker is disposed'));
       streamRx.close();
       replyRx.close();
-      calloc.free(cancelFlag);
+      cancelFlag.free();
       controller.close();
     } else {
       _workerPort.send(_CmdRunStream(
@@ -232,13 +236,20 @@ class SyniRuntimeWorker {
       _send<String?>((reply) => _CmdTelemetry(reply));
 
   /// Free the native engine and terminate the worker isolate.
+  static const _disposeTimeout = Duration(seconds: 30);
+
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    // Through _request, not _send: _send refuses once _disposed is set, so the
+    // command never reached the worker and the engine (model, Metal buffers, KV
+    // cache) stayed allocated after every dispose. The worker handles commands
+    // in order, so this frees the engine after any run still in progress.
     try {
-      await _send<void>((reply) => _CmdDispose(reply));
+      await _request<void>((reply) => _CmdDispose(reply))
+          .timeout(_disposeTimeout);
     } catch (_) {
-      // Worker may have died already; fall through to kill.
+      // Worker died or is stuck; fall through to kill.
     }
     _isolate.kill(priority: Isolate.immediate);
   }

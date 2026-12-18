@@ -1,3 +1,21 @@
+## 0.6.1
+
+### Fixed
+
+- Streaming no longer corrupts the native heap. `runStream` freed its cancel
+  flag when the worker replied, then closed the stream, and closing a stream
+  runs its `onCancel`, which wrote `1` into the freed flag. One 4-byte write
+  into freed memory per completed turn; a few turns later an unrelated
+  allocation aborted with "BUG IN CLIENT OF LIBMALLOC: memory corruption of
+  free block" (seen on iPhone with Syni 1 and Qwen). The flag is now a
+  `CancelFlag` that ignores cancels once freed.
+- `SyniRuntimeWorker.dispose()` frees the native engine. It marked the worker
+  disposed before sending the dispose command, and the send refuses on a
+  disposed worker, so the engine (model weights, Metal buffers, KV cache) stayed
+  allocated after every `uninstall`, `deleteModel` and `SyniRuntime.dispose`. A
+  model switch on iPhone then held both models. Dispose now waits up to 30 s for
+  a run in progress before the isolate is killed.
+
 ## 0.6.0
 
 ### Added
