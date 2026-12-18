@@ -2,8 +2,7 @@ import 'dart:async';
 import 'dart:ffi';
 import 'dart:isolate';
 
-import 'package:ffi/ffi.dart';
-
+import 'cancel_flag.dart';
 import 'ffi_bindings.dart';
 
 // ---------------------------------------------------------------------------
@@ -172,9 +171,9 @@ class SyniRuntimeWorker {
     int seed,
     String requestJson,
   ) {
-    final cancelFlag = calloc<Int32>();
+    final cancelFlag = CancelFlag();
     final controller = StreamController<SyniRuntimeStreamChunk>(
-      onCancel: () => cancelFlag.value = 1,
+      onCancel: cancelFlag.cancel,
     );
     final streamRx = ReceivePort();
     final replyRx = ReceivePort();
@@ -188,7 +187,7 @@ class SyniRuntimeWorker {
       streamRx.close();
       replyRx.close();
       // The worker is done with the flag once it has replied.
-      calloc.free(cancelFlag);
+      cancelFlag.free();
       if (result is Exception) {
         controller.addError(result);
       } else if (result is String) {
@@ -203,7 +202,7 @@ class SyniRuntimeWorker {
       controller.addError(StateError('SyniRuntimeWorker is disposed'));
       streamRx.close();
       replyRx.close();
-      calloc.free(cancelFlag);
+      cancelFlag.free();
       controller.close();
     } else {
       _workerPort.send(_CmdRunStream(

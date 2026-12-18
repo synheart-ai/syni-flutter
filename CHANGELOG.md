@@ -1,3 +1,15 @@
+## Unreleased
+
+### Fixed
+
+- Streaming no longer corrupts the native heap. `runStream` freed its cancel
+  flag when the worker replied, then closed the stream, and closing a stream
+  runs its `onCancel`, which wrote `1` into the freed flag. One 4-byte write
+  into freed memory per completed turn; a few turns later an unrelated
+  allocation aborted with "BUG IN CLIENT OF LIBMALLOC: memory corruption of
+  free block" (seen on iPhone with Syni 1 and Qwen). The flag is now a
+  `CancelFlag` that ignores cancels once freed.
+
 ## 0.6.0
 
 ### Added
