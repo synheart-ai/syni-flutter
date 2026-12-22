@@ -59,7 +59,7 @@ class SyniInstaller {
   /// of the whole in `[0.0, 1.0)`; null when no partial download is there.
   /// Measured against [SyniModelSpec.approxBytes], so it is approximate.
   Future<double?> partialProgress(SyniModelSpec spec) async {
-    final dir = await _modelsDir();
+    final dir = await _dirFor(spec);
     if (File('${dir.path}/${spec.filename}').existsSync()) return null;
     final part = File('${dir.path}/${spec.filename}$_partSuffix');
     if (!part.existsSync()) return null;
@@ -67,6 +67,19 @@ class SyniInstaller {
     if (spec.approxBytes <= 0) return 0.0;
     // Same scale as ensureModel's progress: the model is the first 95%.
     return (have / spec.approxBytes).clamp(0.0, 0.99) * 0.95;
+  }
+
+  /// The folder [spec]'s files live in: its own [SyniModelSpec.directory]
+  /// inside the models folder, or the models folder itself when it has none.
+  /// Each model's `tokenizer.json` keeps the same name, so two models in one
+  /// folder share it, and deleting one breaks the other.
+  Future<Directory> _dirFor(SyniModelSpec spec) async {
+    final root = await _modelsDir();
+    final sub = spec.directory;
+    if (sub == null || sub.isEmpty) return root;
+    final dir = Directory('${root.path}/$sub');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    return dir;
   }
 
   /// Where downloaded models live on the local filesystem.
@@ -87,7 +100,7 @@ class SyniInstaller {
   /// disk for the given spec. Used by the cold-start restore path so the
   /// screen can skip the download UX when nothing actually needs downloading.
   Future<bool> isModelOnDisk(SyniModelSpec spec) async {
-    final dir = await _modelsDir();
+    final dir = await _dirFor(spec);
     final modelFile = File('${dir.path}/${spec.filename}');
     final tokenizerFile = File('${dir.path}/tokenizer.json');
     return modelFile.existsSync() && tokenizerFile.existsSync();
@@ -97,7 +110,7 @@ class SyniInstaller {
   /// filesystem. Pair with [isModelOnDisk] to drive a "load only, skip
   /// download" flow.
   Future<String> modelPathFor(SyniModelSpec spec) async {
-    final dir = await _modelsDir();
+    final dir = await _dirFor(spec);
     return '${dir.path}/${spec.filename}';
   }
 
@@ -105,7 +118,7 @@ class SyniInstaller {
   /// sibling `tokenizer.json`). Returns 0 when nothing is installed. Useful
   /// for telling the user how much storage a delete will reclaim.
   Future<int> installedBytes(SyniModelSpec spec) async {
-    final dir = await _modelsDir();
+    final dir = await _dirFor(spec);
     var total = 0;
     for (final file in [
       File('${dir.path}/${spec.filename}'),
@@ -130,7 +143,7 @@ class SyniInstaller {
   /// This is the real counterpart to [ensureModel] — `SyniAgent.uninstall()`
   /// only frees the in-memory engine and leaves the download on disk.
   Future<int> deleteModel(SyniModelSpec spec) async {
-    final dir = await _modelsDir();
+    final dir = await _dirFor(spec);
     final freed = await installedBytes(spec);
     for (final file in [
       File('${dir.path}/${spec.filename}'),
@@ -162,7 +175,7 @@ class SyniInstaller {
     required void Function(SyniInstallStage, double) onProgress,
   }) async {
     _paused = false;
-    final dir = await _modelsDir();
+    final dir = await _dirFor(spec);
     final path = '${dir.path}/${spec.filename}';
     final file = File(path);
 
