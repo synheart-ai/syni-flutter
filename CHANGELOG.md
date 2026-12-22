@@ -1,3 +1,18 @@
+## 0.7.0
+
+### Added
+
+- `SyniModelSpec.directory`: the model's own folder inside the models folder,
+  for its GGUF and its `tokenizer.json`. Every model's tokenizer has the same
+  name, so give one to each model a host installs beside another; otherwise
+  deleting one model removes the other's tokenizer. Read from the manifest's
+  `directory` key too. A spec without one keeps its files in the models folder
+  itself, where earlier releases put them, so installed models are still found.
+- `SyniModels.syni1Q4`: Syni 1, Synheart's fine-tune of Gemma 4 E2B (Q4_K_M,
+  about 3.4 GB), in its own folder. It needs syni-runtime 0.9.0 or later; on
+  iPhone use 0.9.1 or later, which keeps its Metal mapping within the app's
+  memory limit. Offer it only on devices with plenty of memory.
+
 ## 0.6.2
 
 ### Fixed

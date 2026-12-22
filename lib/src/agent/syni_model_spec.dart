@@ -14,6 +14,7 @@ class SyniModelSpec {
     required this.tokenizerUrl,
     required this.sha256,
     required this.approxBytes,
+    this.directory,
   });
 
   /// Stable identifier (e.g. `qwen2.5-1.5b-instruct-q4_k_m`). Used as the
@@ -38,6 +39,13 @@ class SyniModelSpec {
   /// Approximate file size in bytes — for UI progress + capability gating.
   final int approxBytes;
 
+  /// The model's own folder inside the models folder, holding its GGUF and
+  /// its `tokenizer.json`. Give one to every model a host installs beside
+  /// another: the tokenizer has the same name for every model. Null keeps
+  /// the files in the models folder itself, where earlier releases put them.
+  /// Must be a single folder name, without `/`.
+  final String? directory;
+
   /// Parse the `local` block of a `/v1/models` manifest entry. The model
   /// `id` lives at the parent entry level, so it is passed in separately.
   factory SyniModelSpec.fromManifest(String id, Map<String, dynamic> local) {
@@ -48,6 +56,7 @@ class SyniModelSpec {
       tokenizerUrl: local['tokenizer_url'] as String,
       sha256: (local['sha256'] as String?) ?? '',
       approxBytes: (local['approx_bytes'] as num?)?.toInt() ?? 0,
+      directory: local['directory'] as String?,
     );
   }
 }
@@ -98,6 +107,25 @@ class SyniModels {
         'https://huggingface.co/Synheart/syni-life-gguf-gemma-3-1b/resolve/main/tokenizer.json',
     sha256: '12bf0fff8815d5f73a3c9b586bd8fee8e7b248c935de70dec367679873d0f29d',
     approxBytes: 806058496, // ~770 MB
+  );
+
+  /// Syni 1, Q4_K_M quantization. ~3.4 GB. Synheart's own model, a
+  /// fine-tune of Gemma 4 E2B for the Syni runtime (syni-runtime 0.9.0 or
+  /// later reads its chat format). Apache 2.0.
+  ///
+  /// Needs much more memory than [qwen25_15bInstructQ4]: offer it only on
+  /// devices with plenty of RAM. Kept in its own [SyniModelSpec.directory]
+  /// so it can sit beside another model.
+  static const SyniModelSpec syni1Q4 = SyniModelSpec(
+    id: 'syni-1-q4_k_m',
+    filename: 'Syni-1-Q4_K_M.gguf',
+    downloadUrl:
+        'https://huggingface.co/Synheart/Syni-1-GGUF/resolve/main/Syni-1-Q4_K_M.gguf',
+    tokenizerUrl:
+        'https://huggingface.co/Synheart/Syni-1-GGUF/resolve/main/tokenizer.json',
+    sha256: 'f8b29d19096fc81c3779fb62fd3ac420cb84f9ac35c6d8fc74f423f6a4d8141e',
+    approxBytes: 3416114944, // ~3.4 GB
+    directory: 'syni-1-q4_k_m',
   );
 
   /// Qwen2.5 3B Instruct, Q4_K_M quantization. ~2.1 GB. Non-gated on
